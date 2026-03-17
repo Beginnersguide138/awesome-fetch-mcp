@@ -28,15 +28,23 @@ class BrowserManager:
                     if NO_PROXY:
                         proxy_settings["bypass"] = NO_PROXY
 
-                self._browser = await self._playwright.chromium.launch(
-                    headless=True,
-                    proxy=proxy_settings,
-                    args=[
-                        '--disable-dev-shm-usage',
-                        '--no-sandbox',
-                        '--disable-setuid-sandbox'
-                    ]
-                )
+                try:
+                    self._browser = await self._playwright.chromium.launch(
+                        headless=True,
+                        proxy=proxy_settings,
+                        args=[
+                            '--disable-dev-shm-usage',
+                            '--no-sandbox',
+                            '--disable-setuid-sandbox'
+                        ]
+                    )
+                except Exception as e:
+                    if "Executable doesn't exist" in str(e):
+                        raise RuntimeError(
+                            "Playwright Chromium is not installed. "
+                            "Run: playwright install chromium"
+                        ) from e
+                    raise
             return self._browser
 
     async def close(self):

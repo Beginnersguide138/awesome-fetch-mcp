@@ -44,17 +44,13 @@ WORKDIR /app
 # Copy virtualenv from builder
 COPY --from=builder /app/.venv /app/.venv
 
-# Install Playwright Chromium browser binary
-RUN /app/.venv/bin/python -m playwright install chromium
-
-# Copy application source & metadata
+# Install Playwright Chromium browser binary (as appuser so paths match at runtime)
 COPY src/ src/
 COPY pyproject.toml ./
-
-# Fix ownership
 RUN chown -R appuser:appuser /app
 
 USER appuser
+RUN /app/.venv/bin/python -m playwright install chromium
 
 # Default environment (matches config.py defaults)
 ENV MCP_TRANSPORT=streamable-http \

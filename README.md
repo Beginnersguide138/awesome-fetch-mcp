@@ -1,72 +1,74 @@
+[English](README.md) | [日本語](README.ja.md) | [中文](README.zh.md)
+
 # awesome-fetch-mcp
 
-LLM エージェントのための、セキュアで高速な URL フェッチ MCP サーバー。
+A secure, high-speed URL fetch MCP server for LLM agents.
 
 ---
 
 ## Why awesome-fetch-mcp
 
-LLM エージェントに URL フェッチ機能を持たせると、以下の問題が発生します。
+Giving LLM agents URL fetch capabilities introduces the following problems.
 
-### 1. SSRF（Server-Side Request Forgery）の温床
+### 1. SSRF (Server-Side Request Forgery) Vulnerability
 
-LLM エージェントがユーザー入力の URL をそのままフェッチすると、プライベートネットワーク（`127.0.0.1`, `10.x.x.x`, `169.254.169.254` 等）への不正アクセスが可能になります。クラウド環境では IMDS（Instance Metadata Service）経由でクレデンシャルが漏洩するリスクがあります。
+When an LLM agent directly fetches user-supplied URLs, it can enable unauthorized access to private networks (`127.0.0.1`, `10.x.x.x`, `169.254.169.254`, etc.). In cloud environments, there is a risk of credential leakage via IMDS (Instance Metadata Service).
 
-awesome-fetch-mcp は、URL のスキーム検証、DNS 解決結果のプライベート IP チェック、ペイロードサイズ制限を**決定論的に**適用し、LLM の判断に依存しないセキュリティ境界を提供します。
+awesome-fetch-mcp **deterministically** enforces URL scheme validation, private IP checks on DNS resolution results, and payload size limits, providing a security boundary that does not depend on LLM judgment.
 
-### 2. コンテクスト汚染とウィンドウ破壊
+### 2. Context Pollution and Window Destruction
 
-フェッチ結果が画像バイナリの場合、base64 エンコードされた大量のデータが LLM のコンテクストウィンドウを圧迫します。数万文字のドキュメントをそのまま返せば、コンテクストウィンドウを超過・破壊します。
+When fetch results contain image binaries, large volumes of base64-encoded data overwhelm the LLM's context window. Returning tens of thousands of characters of raw document content can exceed and destroy the context window.
 
-awesome-fetch-mcp は、コンテンツを構造化された Markdown テキストに変換して返却します。画像はサーバー側の LLM で解析しテキスト化、全文取得には 20,000 文字の制限を設け、`outline` や `metadata` モードで必要な情報だけを抽出できます。
+awesome-fetch-mcp converts content into structured Markdown text before returning it. Images are analyzed by a server-side LLM and converted to text, full-text retrieval is capped at 20,000 characters, and `outline` and `metadata` modes allow extracting only the information needed.
 
-### 3. マルチテナント環境でのガバナンス欠如
+### 3. Lack of Governance in Multi-Tenant Environments
 
 ```
-# BAD: AI の気まぐれで他テナントのデータにアクセス可能
+# BAD: AI can arbitrarily access other tenants' data
 fetch_tool(client_id="123abc", image_path="bobs_image.png")
 ```
 
-LLM にテナント識別子やファイルパスをパラメータとして渡す設計では、プロンプトインジェクションによる権限昇格が構造的に防げません。
+When tenant identifiers or file paths are passed to an LLM as parameters, privilege escalation via prompt injection cannot be structurally prevented.
 
-awesome-fetch-mcp は、ツールパラメータにテナント情報を含めません。テナント認証は短時間トークン（JWT）による決定論的な API アクセス制御で行い、LLM の確率的な振る舞いとセキュリティを分離します。
+awesome-fetch-mcp does not include tenant information in tool parameters. Tenant authentication is handled through deterministic API access control using short-lived tokens (JWT), separating the LLM's probabilistic behavior from security.
 
-### 設計原則
+### Design Principles
 
 ```
-LLM エージェント ──(MCP)──▶ awesome-fetch-mcp ──(Playwright)──▶ インターネット
-                            ここが決定論的境界
+LLM Agent ──(MCP)──▶ awesome-fetch-mcp ──(Playwright)──▶ Internet
+                      This is the deterministic boundary
 ```
 
-| 原則 | 手段 |
+| Principle | Approach |
 |---|---|
-| SSRF 防止 | スキーム検証 + DNS 解決先 IP チェック + プライベート IP 拒否 |
-| コンテクスト保護 | Markdown 変換 + 文字数制限 + 抽出モード選択 |
-| バイナリ処理 | サーバー側 LLM による画像解析 + PDF/Office テキスト抽出 |
-| テナント分離 | JWT 短時間トークン認証 + 決定論的アクセス制御 |
-| 高速化 | URL 並列フェッチ + Playwright 同時接続制御 |
+| SSRF Prevention | Scheme validation + DNS resolution IP check + private IP rejection |
+| Context Protection | Markdown conversion + character limit + extraction mode selection |
+| Binary Handling | Server-side LLM image analysis + PDF/Office text extraction |
+| Tenant Isolation | JWT short-lived token authentication + deterministic access control |
+| Performance | Parallel URL fetching + Playwright concurrent connection control |
 
 ---
 
 ## Quick Start
 
-### インストール
+### Installation
 
 ```bash
 uv sync
 uv run playwright install chromium
 ```
 
-### 起動
+### Launch
 
 ```bash
-# Remote MCP サーバーとして起動（デフォルト: streamable-http, ポート 8000）
+# Start as a remote MCP server (default: streamable-http, port 8000)
 uv run awesome-fetch
 
-# カスタムポートで起動
+# Start with a custom port
 MCP_PORT=8888 uv run awesome-fetch
 
-# stdio モードで起動
+# Start in stdio mode
 MCP_TRANSPORT=stdio uv run awesome-fetch
 ```
 
@@ -74,23 +76,23 @@ MCP_TRANSPORT=stdio uv run awesome-fetch
 
 ## Environment Variables
 
-環境変数は `src/awesome_fetch_mcp/config.py` で定義されています。
+Environment variables are defined in `src/awesome_fetch_mcp/config.py`.
 
-| 変数名 | 説明 | デフォルト |
+| Variable | Description | Default |
 |---|---|---|
-| `MCP_TRANSPORT` | トランスポートモード (`streamable-http`, `stdio`, `sse`) | `streamable-http` |
-| `MCP_HOST` | バインドするホスト | `0.0.0.0` |
-| `MCP_PORT` | リッスンするポート | `8000` |
-| `MCP_MODEL_PROVIDER` | モデルプロバイダー（`bedrock`）。`MCP_MODEL_NAME` と共に設定すると画像解析が有効 | なし |
-| `MCP_MODEL_NAME` | モデル名（例: `us.anthropic.claude-sonnet-4-20250514-v1:0`） | なし |
-| `AWS_REGION` | AWS Bedrock のリージョン | `us-east-1` |
-| `TOKEN_EXPIRY_MINUTES` | JWT トークンの有効期間（分） | `15` |
-| `ALLOW_UNSAFE_IPS` | プライベート IP へのアクセスを許可 | `false` |
-| `HTTP_PROXY` | HTTP プロキシ | なし |
-| `HTTPS_PROXY` | HTTPS プロキシ | なし |
-| `NO_PROXY` | プロキシ除外リスト | なし |
-| `AIOHTTP_SSL_VERIFY` | aiohttp の SSL 検証 | `true` |
-| `AUTH_SECRET` | 設定すると JWT トークン認証が有効化。未設定で認証なし（開発モード） | なし |
+| `MCP_TRANSPORT` | Transport mode (`streamable-http`, `stdio`, `sse`) | `streamable-http` |
+| `MCP_HOST` | Host to bind to | `0.0.0.0` |
+| `MCP_PORT` | Port to listen on | `8000` |
+| `MCP_MODEL_PROVIDER` | Model provider (`bedrock`). Enables image analysis when set together with `MCP_MODEL_NAME` | None |
+| `MCP_MODEL_NAME` | Model name (e.g., `global.anthropic.claude-sonnet-4-6`) | None |
+| `AWS_REGION` | AWS Bedrock region | `us-east-1` |
+| `TOKEN_EXPIRY_MINUTES` | JWT token expiry period (minutes) | `15` |
+| `ALLOW_UNSAFE_IPS` | Allow access to private IPs | `false` |
+| `HTTP_PROXY` | HTTP proxy | None |
+| `HTTPS_PROXY` | HTTPS proxy | None |
+| `NO_PROXY` | Proxy exclusion list | None |
+| `AIOHTTP_SSL_VERIFY` | SSL verification for aiohttp | `true` |
+| `AUTH_SECRET` | Enables JWT token authentication when set. No authentication when unset (development mode) | None |
 
 ---
 
@@ -98,26 +100,26 @@ MCP_TRANSPORT=stdio uv run awesome-fetch
 
 ### awesome_fetch
 
-URL をフェッチし、コンテンツを構造化された Markdown として返すツールです。
+A tool that fetches URLs and returns content as structured Markdown.
 
-#### パラメータ
+#### Parameters
 
-| パラメータ | 必須 | デフォルト | 説明 |
+| Parameter | Required | Default | Description |
 |---|---|---|---|
-| `urls` | はい | - | フェッチする URL のリスト |
-| `mode` | いいえ | `"full"` | 抽出モード |
-| `force` | いいえ | `false` | 文字数制限（20,000 文字）を無視する |
-| `wait_for` | いいえ | `0` | 動的コンテンツの待機時間（ミリ秒） |
-| `headers` | いいえ | なし | カスタム HTTP ヘッダー辞書 |
-| `image_prompt` | いいえ | なし | 画像解析時の追加プロンプト（例: `"表から35歳男性の保険料を抽出"`） |
+| `urls` | Yes | - | List of URLs to fetch |
+| `mode` | No | `"full"` | Extraction mode |
+| `force` | No | `false` | Ignore character limit (20,000 characters) |
+| `wait_for` | No | `0` | Wait time for dynamic content (milliseconds) |
+| `headers` | No | None | Custom HTTP headers dictionary |
+| `image_prompt` | No | None | Additional prompt for image analysis (e.g., `"Extract the insurance premium for a 35-year-old male from the table"`) |
 
-#### 抽出モード (`mode`)
+#### Extraction Modes (`mode`)
 
-| モード | 説明 |
+| Mode | Description |
 |---|---|
-| `full` | 全文を Markdown に変換して返す |
-| `outline` | 見出し（h1〜h6）のみを抽出して返す |
-| `metadata` | タイトルと description のみを返す |
+| `full` | Convert full text to Markdown and return |
+| `outline` | Extract and return headings only (h1-h6) |
+| `metadata` | Return only the title and description |
 
 ---
 
@@ -125,7 +127,7 @@ URL をフェッチし、コンテンツを構造化された Markdown として
 
 ### Claude Desktop (`claude_desktop_config.json`)
 
-**Remote MCP（streamable-http）で接続する場合:**
+**Connecting via remote MCP (streamable-http):**
 
 ```json
 {
@@ -137,7 +139,7 @@ URL をフェッチし、コンテンツを構造化された Markdown として
 }
 ```
 
-**stdio モードで接続する場合:**
+**Connecting via stdio mode:**
 
 ```json
 {
@@ -175,42 +177,42 @@ claude mcp add awesome-fetch http://localhost:8000/mcp
 
 ## Transport Modes
 
-本サーバーは 3 つのトランスポートモードをサポートしています。
+This server supports 3 transport modes.
 
-| モード | 用途 | 設定値 |
+| Mode | Use Case | Configuration |
 |---|---|---|
-| `streamable-http` | リモート MCP サーバーとして動作。複数クライアントからの同時接続に対応。デフォルトのモード。 | `MCP_TRANSPORT=streamable-http` |
-| `stdio` | 標準入出力で通信。Claude Desktop などのローカルクライアントから直接プロセスを起動する場合に使用。 | `MCP_TRANSPORT=stdio` |
-| `sse` | Server-Sent Events による通信。ストリーミング対応が必要な場合に使用。 | `MCP_TRANSPORT=sse` |
+| `streamable-http` | Operates as a remote MCP server. Supports simultaneous connections from multiple clients. Default mode. | `MCP_TRANSPORT=streamable-http` |
+| `stdio` | Communicates via standard I/O. Used when launching the process directly from local clients such as Claude Desktop. | `MCP_TRANSPORT=stdio` |
+| `sse` | Communicates via Server-Sent Events. Used when streaming support is required. | `MCP_TRANSPORT=sse` |
 
 ---
 
 ## Architecture
 
-リクエストは以下の 3 ステップで処理されます。
+Requests are processed in the following 3 steps.
 
-1. **Analyze** -- URL バリデーション（スキーム検証、SSRF 保護によるプライベート IP 拒否）
-2. **Execute** -- Playwright でコンテンツタイプを判定し、HTML は Markdown 変換、バイナリ（PDF 等）は aiohttp でダウンロード・テキスト抽出、画像はサーバー側 LLM で解析
-3. **Review** -- 文字数制限チェック（`full` モード時、`force=false` で 20,000 文字超過はエラー）
+1. **Analyze** -- URL validation (scheme verification, private IP rejection via SSRF protection)
+2. **Execute** -- Determine content type with Playwright; convert HTML to Markdown, download and extract text from binaries (PDF, etc.) via aiohttp, analyze images with a server-side LLM
+3. **Review** -- Character limit check (in `full` mode with `force=false`, exceeding 20,000 characters returns an error)
 
-### 対応フォーマット
+### Supported Formats
 
-| フォーマット | 処理方法 |
+| Format | Processing Method |
 |---|---|
-| HTML | Playwright でレンダリング → Markdown 変換 |
-| PDF | テキスト抽出（PyMuPDF） |
-| DOCX / XLSX / PPTX | テキスト抽出（python-docx / openpyxl / python-pptx） |
-| 画像 | サーバー側 LLM で解析 → テキスト返却 |
+| HTML | Render with Playwright, convert to Markdown |
+| PDF | Text extraction (PyMuPDF) |
+| DOCX / XLSX / PPTX | Text extraction (python-docx / openpyxl / python-pptx) |
+| Images | Server-side LLM analysis, return as text |
 
 ---
 
 ## Deploy Architecture
 
-awesome-fetch-mcp を AI エージェントのネットワーク境界として配置することで、多層防御（Defense in Depth）を実現できます。
+By deploying awesome-fetch-mcp as the network boundary for AI agents, you can achieve Defense in Depth.
 
-**核心: AI エージェントに直接のインターネットアクセスを与えず、SSRF 保護済みの awesome-fetch 経由でのみ外部 URL にアクセスさせる。**
+**Core principle: Do not give AI agents direct internet access -- allow external URL access only through the SSRF-protected awesome-fetch.**
 
-### 推奨構成: Private Subnet + NAT Gateway
+### Recommended Configuration: Private Subnet + NAT Gateway
 
 ```
                      Internet
@@ -229,17 +231,17 @@ awesome-fetch-mcp を AI エージェントのネットワーク境界として�
                │  │  (EC2/ECS)     │  │
                │  └────────────────┘  │
                └──────────────────────┘
-                SG: 内部通信のみ許可
+                SG: Internal traffic only
 ```
 
-- awesome-fetch、AI Agent ともに **Private Subnet** に配置
-- **NAT Gateway** で outbound-only のインターネットアクセス（URL 取得用）
-- Public Subnet には NAT GW / ALB のみ。攻撃対象面が最小
-- Security Group で `awesome-fetch:8000` へのアクセスを AI Agent からのみに制限
+- Both awesome-fetch and AI Agent are deployed in a **Private Subnet**
+- **NAT Gateway** provides outbound-only internet access (for URL fetching)
+- Only NAT GW / ALB in the Public Subnet, minimizing the attack surface
+- Security Group restricts access to `awesome-fetch:8000` to the AI Agent only
 
-### コスト最適化構成: Public Subnet（NAT GW 省略）
+### Cost-Optimized Configuration: Public Subnet (No NAT GW)
 
-NAT Gateway のコスト（固定費 + データ転送費）を回避する場合、awesome-fetch を Public Subnet に配置できます。
+To avoid NAT Gateway costs (fixed fees + data transfer charges), awesome-fetch can be deployed in a Public Subnet.
 
 ```
                private subnet
@@ -256,17 +258,17 @@ NAT Gateway のコスト（固定費 + データ転送費）を回避する場�
                └────────────────────┘
 ```
 
-- AI Agent は **Private Subnet** に配置（直接のインターネットアクセスなし）
-- awesome-fetch は **Public Subnet** に配置し、IGW 経由で URL を取得
-- **Security Group で awesome-fetch の inbound を AI Agent の SG からのみに制限**すること（パブリック IP への直接アクセスを拒否）
+- AI Agent is deployed in a **Private Subnet** (no direct internet access)
+- awesome-fetch is deployed in a **Public Subnet**, fetching URLs via IGW
+- **Restrict awesome-fetch inbound traffic via Security Group to only the AI Agent's SG** (deny direct access to the public IP)
 
-### 多層防御の効果
+### Defense in Depth Benefits
 
-| レイヤー | 防御 |
+| Layer | Defense |
 |---------|------|
-| **Network** | AI Agent に直接のインターネットアクセスなし。URL フェッチは awesome-fetch 経由のみ |
-| **Application** | SSRF 保護（プライベート IP 拒否、スキーム検証、ペイロードサイズ制限） |
-| **Authentication** | JWT 短時間トークンによるテナント分離 |
-| **Data** | コンテクストウィンドウ保護（文字数制限 + 画像テキスト変換） |
+| **Network** | AI Agent has no direct internet access. URL fetching only through awesome-fetch |
+| **Application** | SSRF protection (private IP rejection, scheme validation, payload size limits) |
+| **Authentication** | Tenant isolation via JWT short-lived tokens |
+| **Data** | Context window protection (character limits + image-to-text conversion) |
 
-アプリケーション層の SSRF 保護にバイパスが発見された場合でも、ネットワーク層で AI Agent の直接インターネットアクセスを遮断しているため、エージェント起点の SSRF は成立しません。
+Even if a bypass is discovered in the application-layer SSRF protection, the network layer blocks the AI Agent's direct internet access, preventing agent-originated SSRF attacks.

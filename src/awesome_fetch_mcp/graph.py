@@ -57,15 +57,50 @@ async def analyze_node(state: ResearchState) -> ResearchState:
 def _create_connector() -> aiohttp.TCPConnector:
     return aiohttp.TCPConnector(ssl=create_ssl_context())
 
+_DEFAULT_HEADERS = {
+    "User-Agent": "awesome-fetch-mcp/0.1 (https://github.com; bot)",
+}
+
 async def _download_binary(url: str, headers: Optional[Dict[str, str]] = None) -> bytes:
     """Download binary content via aiohttp with SSL handling."""
+    req_headers = {**_DEFAULT_HEADERS, **(headers or {})}
     timeout = aiohttp.ClientTimeout(total=60)
-    async with aiohttp.ClientSession(connector=_create_connector(), timeout=timeout, headers=headers) as session:
+    async with aiohttp.ClientSession(connector=_create_connector(), timeout=timeout, headers=req_headers) as session:
         async with session.get(url, allow_redirects=True) as res:
             size = int(res.headers.get("content-length", 0))
             if size > MAX_PAYLOAD_SIZE:
                 raise ValueError(f"Payload size ({size} bytes) exceeds limit ({MAX_PAYLOAD_SIZE} bytes).")
             return await res.read()
+
+async def _download_and_parse(url: str, headers: Optional[Dict[str, str]], image_prompt: str) -> UrlResult:
+    """Fallback for URLs that Playwright can't render (PDF, DOCX downloads, etc.)."""
+    req_headers = {**_DEFAULT_HEADERS, **(headers or {})}
+    timeout = aiohttp.ClientTimeout(total=60)
+    async with aiohttp.ClientSession(connector=_create_connector(), timeout=timeout, headers=req_headers) as session:
+        async with session.get(url, allow_redirects=True) as res:
+            content_type = res.content_type.split(";")[0].strip()
+            size = int(res.headers.get("content-length", 0))
+            if size > MAX_PAYLOAD_SIZE:
+                return UrlResult(url=url, content="", error=f"Payload size ({size} bytes) exceeds limit.", mime_type=content_type, images=[])
+            content_bytes = await res.read()
+
+    if "pdf" in content_type:
+        pdf_res = extract_pdf(content_bytes, extract_images=False)
+        return UrlResult(url=url, content=pdf_res["text"], error=None, mime_type=content_type, images=[])
+    elif "wordprocessingml" in content_type:
+        return UrlResult(url=url, content=extract_docx(content_bytes), error=None, mime_type=content_type, images=[])
+    elif "spreadsheetml" in content_type:
+        return UrlResult(url=url, content=extract_xlsx(content_bytes), error=None, mime_type=content_type, images=[])
+    elif "presentationml" in content_type:
+        return UrlResult(url=url, content=extract_pptx(content_bytes), error=None, mime_type=content_type, images=[])
+    elif content_type.startswith("image/"):
+        if VISION_ENABLED:
+            resized = process_image(content_bytes)
+            description = await analyze_image(resized, "image/png", image_prompt)
+            return UrlResult(url=url, content=description, error=None, mime_type=content_type, images=[])
+        return UrlResult(url=url, content="[Image: Vision not enabled]", error=None, mime_type=content_type, images=[])
+    else:
+        return UrlResult(url=url, content=content_bytes.decode("utf-8", errors="replace"), error=None, mime_type=content_type, images=[])
 
 async def execute_node(state: ResearchState) -> ResearchState:
     """Fetches and parses the content concurrently using Playwright for content-type detection."""
@@ -79,6 +114,10 @@ async def execute_node(state: ResearchState) -> ResearchState:
             browser_result = await browser_manager.fetch_url(url, state["wait_for"], state["headers"])
 
             if browser_result["error"]:
+                # Playwright can't handle downloads (PDF, DOCX, etc.)
+                # Fall back to direct download via aiohttp
+                if "Download is starting" in browser_result["error"]:
+                    return await _download_and_parse(url, state["headers"], state["image_prompt"])
                 return UrlResult(url=url, content="", error=browser_result["error"], mime_type=None, images=[])
 
             content_type = browser_result.get("content_type", "text/html").split(";")[0].strip()
@@ -103,7 +142,8 @@ async def execute_node(state: ResearchState) -> ResearchState:
             elif content_type.startswith("image/"):
                 content_bytes = await _download_binary(url, state["headers"] or None)
                 if VISION_ENABLED:
-                    description = await analyze_image(content_bytes, content_type, state["image_prompt"])
+                    content_bytes = process_image(content_bytes)
+                    description = await analyze_image(content_bytes, "image/png", state["image_prompt"])
                     return UrlResult(url=url, content=description, error=None, mime_type=content_type, images=[])
                 else:
                     return UrlResult(url=url, content="[Image: Vision not enabled]", error=None, mime_type=content_type, images=[])
@@ -112,7 +152,8 @@ async def execute_node(state: ResearchState) -> ResearchState:
                 # HTML or unknown: parse the Playwright result
                 parsed_html = parse_html(browser_result["html"], state["mode"])
                 if VISION_ENABLED and browser_result.get("screenshot"):
-                    screenshot_description = await analyze_image(browser_result["screenshot"], "image/png", state["image_prompt"])
+                    screenshot_bytes = process_image(browser_result["screenshot"])
+                    screenshot_description = await analyze_image(screenshot_bytes, "image/png", state["image_prompt"])
                     parsed_html += f"\n\n---\n\n## Screenshot Analysis\n\n{screenshot_description}"
                 return UrlResult(url=url, content=parsed_html, error=None, mime_type="text/html", images=[])
 

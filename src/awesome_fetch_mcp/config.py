@@ -3,7 +3,7 @@ import ssl
 
 # Model configuration
 MCP_MODEL_PROVIDER = os.getenv("MCP_MODEL_PROVIDER")  # "bedrock"
-MCP_MODEL_NAME = os.getenv("MCP_MODEL_NAME")  # e.g. "us.anthropic.claude-sonnet-4-20250514-v1:0"
+MCP_MODEL_NAME = os.getenv("MCP_MODEL_NAME")  # e.g. "global.anthropic.claude-sonnet-4-6"
 AWS_REGION = os.getenv("AWS_REGION", "us-east-1")
 
 # Feature flags based on provider/model presence (Bedrock uses IAM auth, no API key needed)

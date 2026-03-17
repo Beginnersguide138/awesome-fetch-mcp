@@ -15,7 +15,9 @@ logger = logging.getLogger(__name__)
 
 @contextlib.asynccontextmanager
 async def lifespan(server: FastMCP):
-    """Cleanup resources on server shutdown."""
+    """Manage server lifecycle and cleanup resources on shutdown."""
+    logger.info("awesome-fetch-mcp starting up")
+    logger.info("Playwright Chromium required: run 'playwright install chromium' if not installed")
     yield
     logger.info("Shutting down Awesome Fetch MCP server...")
     await browser_manager.close()
