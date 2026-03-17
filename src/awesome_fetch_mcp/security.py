@@ -54,13 +54,15 @@ async def check_payload_size(session, url: str) -> int:
     Returns the content length if available, otherwise 0.
     """
     try:
-        async with session.head(url, allow_redirects=True, timeout=5) as response:
+        async with session.head(url, allow_redirects=True) as response:
             content_length = response.headers.get('Content-Length')
             if content_length:
                 size = int(content_length)
                 if size > MAX_PAYLOAD_SIZE:
                     raise ValueError(f"Payload size ({size} bytes) exceeds maximum allowed size ({MAX_PAYLOAD_SIZE} bytes).")
                 return size
+    except ValueError:
+        raise
     except Exception as e:
         logger.warning(f"Could not check payload size for {url}: {e}")
     return 0

@@ -7,6 +7,8 @@ requires-python = ">=3.12"
 dependencies = [
     "aiohttp>=3.13.3",
     "beautifulsoup4>=4.14.3",
+    "boto3>=1.35.0",
+    "certifi",
     "fastmcp",
     "langchain>=1.2.10",
     "langchain-openai>=1.1.10",
@@ -19,6 +21,7 @@ dependencies = [
     "python-docx>=1.2.0",
     "python-pptx>=1.0.2",
     "tenacity>=9.1.4",
+    "pyjwt>=2.9.0",
 ]
 
 [project.scripts]
@@ -26,6 +29,10 @@ awesome-fetch = "awesome_fetch_mcp:main"
 
 [tool.uv.sources]
 fastmcp = { git = "https://github.com/PrefectHQ/fastmcp.git" }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [

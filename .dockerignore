@@ -1,0 +1,9 @@
+.venv/
+__pycache__/
+*.pyc
+.git/
+.github/
+CHANGELOG.md
+CONTRIBUTING.md
+.claude/
+set-up-claude-code.sh

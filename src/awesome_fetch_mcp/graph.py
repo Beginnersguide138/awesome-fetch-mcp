@@ -4,10 +4,11 @@ import logging
 import aiohttp
 from langgraph.graph import StateGraph, START, END
 
-from .config import MAX_CHARS, VISION_ENABLED
-from .security import validate_url, check_payload_size
+from .config import MAX_CHARS, MAX_PAYLOAD_SIZE, VISION_ENABLED, create_ssl_context
+from .security import validate_url
 from .parsers import parse_html, extract_pdf, extract_docx, extract_xlsx, extract_pptx, process_image
 from .browser import browser_manager
+from .llm import analyze_image
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +17,7 @@ class UrlResult(TypedDict):
     content: str
     error: Optional[str]
     mime_type: Optional[str]
-    images: List[Dict[str, Any]] # List of dicts like {"data": bytes, "mime_type": str}
+    images: List[Dict[str, Any]]
 
 class ResearchState(TypedDict):
     urls: List[str]
@@ -24,114 +25,112 @@ class ResearchState(TypedDict):
     force: bool
     wait_for: int
     headers: Dict[str, str]
+    image_prompt: str
     results: List[UrlResult]
     errors: List[str]
     total_chars: int
 
+BINARY_MIMES = {
+    "application/pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
+
 async def analyze_node(state: ResearchState) -> ResearchState:
-    """Validates URLs and checks basic connectivity/MIME types."""
+    """Validates URLs (scheme, SSRF protection). No HTTP requests needed."""
     urls = state["urls"]
     valid_urls = []
     results = state.get("results", [])
 
-    async with aiohttp.ClientSession() as session:
-        for url in urls:
-            try:
-                validate_url(url)
-                # Head request to get MIME type and size
-                size = await check_payload_size(session, url)
-                async with session.head(url, allow_redirects=True, timeout=5) as response:
-                    mime_type = response.headers.get("content-type", "").split(";")[0]
+    for url in urls:
+        try:
+            validate_url(url)
+            valid_urls.append(url)
+        except Exception as e:
+            results.append(UrlResult(url=url, content="", error=str(e), mime_type=None, images=[]))
 
-                # We won't block here, just store the validated URL
-                valid_urls.append({"url": url, "mime_type": mime_type})
-
-            except Exception as e:
-                results.append(UrlResult(url=url, content="", error=str(e), mime_type=None, images=[]))
-
-    state["urls"] = [u["url"] for u in valid_urls]
+    state["urls"] = valid_urls
     state["results"] = results
     return state
 
+def _create_connector() -> aiohttp.TCPConnector:
+    return aiohttp.TCPConnector(ssl=create_ssl_context())
+
+async def _download_binary(url: str, headers: Optional[Dict[str, str]] = None) -> bytes:
+    """Download binary content via aiohttp with SSL handling."""
+    timeout = aiohttp.ClientTimeout(total=60)
+    async with aiohttp.ClientSession(connector=_create_connector(), timeout=timeout, headers=headers) as session:
+        async with session.get(url, allow_redirects=True) as res:
+            size = int(res.headers.get("content-length", 0))
+            if size > MAX_PAYLOAD_SIZE:
+                raise ValueError(f"Payload size ({size} bytes) exceeds limit ({MAX_PAYLOAD_SIZE} bytes).")
+            return await res.read()
+
 async def execute_node(state: ResearchState) -> ResearchState:
-    """Fetches and parses the content concurrently."""
+    """Fetches and parses the content concurrently using Playwright for content-type detection."""
     urls = state["urls"]
     results = state["results"]
 
-    async def process_url(url: str):
+    async def process_url(url: str) -> UrlResult:
         try:
-            # We assume it's HTML/text if not specified or unknown
-            async with aiohttp.ClientSession() as session:
-                async with session.head(url, allow_redirects=True, timeout=5) as head_res:
-                    mime = head_res.headers.get("content-type", "").split(";")[0]
+            # Use Playwright to navigate and detect content type.
+            # Playwright handles SSL natively.
+            browser_result = await browser_manager.fetch_url(url, state["wait_for"], state["headers"])
 
-            if mime in ["application/pdf", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.openxmlformats-officedocument.presentationml.presentation"]:
-                 # Download binary
-                 async with aiohttp.ClientSession() as session:
-                     async with session.get(url, allow_redirects=True, timeout=30) as res:
-                         content_bytes = await res.read()
+            if browser_result["error"]:
+                return UrlResult(url=url, content="", error=browser_result["error"], mime_type=None, images=[])
 
-                         parsed_content = ""
-                         images = []
-                         if "pdf" in mime:
-                             pdf_res = extract_pdf(content_bytes, extract_images=VISION_ENABLED)
-                             parsed_content = pdf_res["text"]
-                             if VISION_ENABLED:
-                                 for img in pdf_res["images"]:
-                                     images.append({"data": img["data"], "mime_type": "image/png"})
-                         elif "wordprocessingml" in mime:
-                             parsed_content = extract_docx(content_bytes)
-                         elif "spreadsheetml" in mime:
-                             parsed_content = extract_xlsx(content_bytes)
-                         elif "presentationml" in mime:
-                             parsed_content = extract_pptx(content_bytes)
+            content_type = browser_result.get("content_type", "text/html").split(";")[0].strip()
 
-                         return UrlResult(url=url, content=parsed_content, error=None, mime_type=mime, images=images)
+            if content_type in BINARY_MIMES:
+                # Download binary via aiohttp (Playwright doesn't expose raw bytes easily)
+                content_bytes = await _download_binary(url, state["headers"] or None)
 
-            elif mime.startswith("image/"):
-                # Handle image directly
-                 async with aiohttp.ClientSession() as session:
-                     async with session.get(url, allow_redirects=True, timeout=30) as res:
-                         content_bytes = await res.read()
-                         images = []
-                         if VISION_ENABLED:
-                             processed_bytes = process_image(content_bytes)
-                             images.append({"data": processed_bytes, "mime_type": "image/png"})
-                         return UrlResult(url=url, content="[Image Content Processed]", error=None, mime_type=mime, images=images)
-            else:
-                # Use browser for HTML or unknown
-                browser_result = await browser_manager.fetch_url(url, state["wait_for"], state["headers"])
-                if browser_result["error"]:
-                    return UrlResult(url=url, content="", error=browser_result["error"], mime_type="text/html", images=[])
+                parsed_content = ""
+                if "pdf" in content_type:
+                    pdf_res = extract_pdf(content_bytes, extract_images=False)
+                    parsed_content = pdf_res["text"]
+                elif "wordprocessingml" in content_type:
+                    parsed_content = extract_docx(content_bytes)
+                elif "spreadsheetml" in content_type:
+                    parsed_content = extract_xlsx(content_bytes)
+                elif "presentationml" in content_type:
+                    parsed_content = extract_pptx(content_bytes)
+
+                return UrlResult(url=url, content=parsed_content, error=None, mime_type=content_type, images=[])
+
+            elif content_type.startswith("image/"):
+                content_bytes = await _download_binary(url, state["headers"] or None)
+                if VISION_ENABLED:
+                    description = await analyze_image(content_bytes, content_type, state["image_prompt"])
+                    return UrlResult(url=url, content=description, error=None, mime_type=content_type, images=[])
                 else:
-                    parsed_html = parse_html(browser_result["html"], state["mode"])
-                    images = []
-                    if VISION_ENABLED and browser_result.get("screenshot"):
-                        images.append({"data": browser_result["screenshot"], "mime_type": "image/png"})
-                    return UrlResult(url=url, content=parsed_html, error=None, mime_type="text/html", images=images)
+                    return UrlResult(url=url, content="[Image: Vision not enabled]", error=None, mime_type=content_type, images=[])
+
+            else:
+                # HTML or unknown: parse the Playwright result
+                parsed_html = parse_html(browser_result["html"], state["mode"])
+                if VISION_ENABLED and browser_result.get("screenshot"):
+                    screenshot_description = await analyze_image(browser_result["screenshot"], "image/png", state["image_prompt"])
+                    parsed_html += f"\n\n---\n\n## Screenshot Analysis\n\n{screenshot_description}"
+                return UrlResult(url=url, content=parsed_html, error=None, mime_type="text/html", images=[])
 
         except Exception as e:
             return UrlResult(url=url, content="", error=str(e), mime_type=None, images=[])
 
-    # Concurrently process all validated URLs
     tasks = [process_url(u) for u in urls]
     completed_results = await asyncio.gather(*tasks)
 
     results.extend(completed_results)
     state["results"] = results
-
-    # Calculate total chars
-    total = sum(len(r["content"]) for r in results if not r["error"])
-    state["total_chars"] = total
-
+    state["total_chars"] = sum(len(r["content"]) for r in results if not r["error"])
     return state
 
 def review_node(state: ResearchState) -> ResearchState:
     """Checks character limits and can trigger re-execution if necessary."""
     if state["mode"] == "full" and not state["force"]:
         if state.get("total_chars", 0) > MAX_CHARS:
-            # According to specs: 20,000文字超えはエラー
-            # We add error message and empty out content
             for r in state["results"]:
                 if not r["error"]:
                     r["error"] = f"Total character count ({state['total_chars']}) exceeded limit ({MAX_CHARS}). Use force=True to override."
@@ -139,11 +138,6 @@ def review_node(state: ResearchState) -> ResearchState:
     return state
 
 def should_retry(state: ResearchState) -> str:
-    """Decides whether to re-execute based on the review."""
-    # Here we could implement more complex logic.
-    # For instance, if an error says we exceeded limit, we might want to try outline mode?
-    # But specification specifically says: 20,000文字超えはエラー.
-    # We will just route to END for now, but this is the hook for cyclic flows.
     return END
 
 # Define the graph
@@ -159,13 +153,14 @@ graph_builder.add_conditional_edges("Review", should_retry)
 
 workflow = graph_builder.compile()
 
-async def run_workflow(urls: List[str], mode: str = "full", force: bool = False, wait_for: int = 0, headers: Optional[Dict[str, str]] = None) -> List[UrlResult]:
+async def run_workflow(urls: List[str], mode: str = "full", force: bool = False, wait_for: int = 0, headers: Optional[Dict[str, str]] = None, image_prompt: Optional[str] = None) -> List[UrlResult]:
     initial_state = ResearchState(
         urls=urls,
         mode=mode,
         force=force,
         wait_for=wait_for,
         headers=headers or {},
+        image_prompt=image_prompt or "",
         results=[],
         errors=[],
         total_chars=0

@@ -12,8 +12,8 @@ class BrowserManager:
     def __init__(self):
         self._browser: Optional[Browser] = None
         self._playwright = None
-        self._semaphore = asyncio.Semaphore(5)  # Limit concurrent contexts
-        self._lock = asyncio.Lock() # Prevent race condition during initialization
+        self._semaphore = asyncio.Semaphore(5)
+        self._lock = asyncio.Lock()
 
     async def get_browser(self) -> Browser:
         async with self._lock:
@@ -22,10 +22,10 @@ class BrowserManager:
 
                 proxy_settings = None
                 if HTTP_PROXY or HTTPS_PROXY:
-                     proxy_settings = {
+                    proxy_settings = {
                         "server": HTTPS_PROXY or HTTP_PROXY,
-                     }
-                     if NO_PROXY:
+                    }
+                    if NO_PROXY:
                         proxy_settings["bypass"] = NO_PROXY
 
                 self._browser = await self._playwright.chromium.launch(
@@ -56,7 +56,6 @@ class BrowserManager:
     async def fetch_url(self, url: str, wait_for: int = 0, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         async with self._semaphore:
             browser = await self.get_browser()
-            # Create a completely isolated context
             context = await browser.new_context(extra_http_headers=headers)
             page = await context.new_page()
 
@@ -70,26 +69,17 @@ class BrowserManager:
             }
 
             try:
-                # Intercept response to check Content-Length
-                async def check_response(response):
-                    if response.url == url:
-                        result["status"] = response.status
-
-                        content_length = response.headers.get("content-length")
-                        if content_length and int(content_length) > MAX_PAYLOAD_SIZE:
-                            raise Exception(f"Payload size ({content_length}) exceeds limits.")
-
-                        content_type = response.headers.get("content-type")
-                        if content_type:
-                            result["content_type"] = content_type
-
-                page.on("response", check_response)
-
-                # Navigate to the page
                 response = await page.goto(url, wait_until="networkidle" if wait_for else "domcontentloaded", timeout=30000)
 
                 if not response:
                     raise Exception("No response received")
+
+                result["status"] = response.status
+                result["content_type"] = response.headers.get("content-type", "")
+
+                content_length = response.headers.get("content-length")
+                if content_length and int(content_length) > MAX_PAYLOAD_SIZE:
+                    raise Exception(f"Payload size ({content_length}) exceeds limits.")
 
                 if response.status == 429 or 500 <= response.status < 600:
                     raise Exception(f"HTTP Error {response.status}")
@@ -97,15 +87,11 @@ class BrowserManager:
                 if wait_for > 0:
                     await page.wait_for_timeout(wait_for)
 
-                # Get content and optionally screenshot
-                # We do this for HTML pages, others might fail to extract innerHTML
-                if "text/html" in result.get("content_type", "text/html"):
-                   result["html"] = await page.content()
-                   result["screenshot"] = await page.screenshot(type="png", full_page=True)
-                else:
-                    # For PDFs/Binaries, we might need to fetch the bytes directly using route or standard HTTP client.
-                    # We will handle this in graph using aiohttp for simplicity for non-html downloads
-                     pass
+                # Extract content for HTML pages
+                content_type = result["content_type"].split(";")[0].strip()
+                if not content_type or "text/html" in content_type or "text/plain" in content_type:
+                    result["html"] = await page.content()
+                    result["screenshot"] = await page.screenshot(type="png", full_page=True)
 
             except Exception as e:
                 logger.error(f"Error fetching {url}: {e}")
