@@ -81,9 +81,10 @@ MCP_TRANSPORT=stdio uv run awesome-fetch
 | `MCP_TRANSPORT` | トランスポートモード (`streamable-http`, `stdio`, `sse`) | `streamable-http` |
 | `MCP_HOST` | バインドするホスト | `0.0.0.0` |
 | `MCP_PORT` | リッスンするポート | `8000` |
-| `MCP_MODEL_PROVIDER` | モデルプロバイダー | なし |
-| `MCP_MODEL_NAME` | モデル名 | なし |
-| `MODEL_API_KEY` | モデル API キー（設定すると Vision 機能が有効） | なし |
+| `MCP_MODEL_PROVIDER` | モデルプロバイダー（`bedrock`）。`MCP_MODEL_NAME` と共に設定すると画像解析が有効 | なし |
+| `MCP_MODEL_NAME` | モデル名（例: `us.anthropic.claude-sonnet-4-20250514-v1:0`） | なし |
+| `AWS_REGION` | AWS Bedrock のリージョン | `us-east-1` |
+| `TOKEN_EXPIRY_MINUTES` | JWT トークンの有効期間（分） | `15` |
 | `ALLOW_UNSAFE_IPS` | プライベート IP へのアクセスを許可 | `false` |
 | `HTTP_PROXY` | HTTP プロキシ | なし |
 | `HTTPS_PROXY` | HTTPS プロキシ | なし |
@@ -108,6 +109,7 @@ URL をフェッチし、コンテンツを構造化された Markdown として
 | `force` | いいえ | `false` | 文字数制限（20,000 文字）を無視する |
 | `wait_for` | いいえ | `0` | 動的コンテンツの待機時間（ミリ秒） |
 | `headers` | いいえ | なし | カスタム HTTP ヘッダー辞書 |
+| `image_prompt` | いいえ | なし | 画像解析時の追加プロンプト（例: `"表から35歳男性の保険料を抽出"`） |
 
 #### 抽出モード (`mode`)
 
@@ -199,3 +201,72 @@ claude mcp add awesome-fetch http://localhost:8000/mcp
 | PDF | テキスト抽出（PyMuPDF） |
 | DOCX / XLSX / PPTX | テキスト抽出（python-docx / openpyxl / python-pptx） |
 | 画像 | サーバー側 LLM で解析 → テキスト返却 |
+
+---
+
+## Deploy Architecture
+
+awesome-fetch-mcp を AI エージェントのネットワーク境界として配置することで、多層防御（Defense in Depth）を実現できます。
+
+**核心: AI エージェントに直接のインターネットアクセスを与えず、SSRF 保護済みの awesome-fetch 経由でのみ外部 URL にアクセスさせる。**
+
+### 推奨構成: Private Subnet + NAT Gateway
+
+```
+                     Internet
+                        │
+                    [ IGW/NAT ]
+                        │
+               ┌─── private subnet ───┐
+               │                      │
+               │  ┌────────────────┐  │
+               │  │ awesome-fetch  │──┼──▶ NAT GW (outbound only)
+               │  │   MCP server   │  │
+               │  └───▲────────────┘  │
+               │      │ http (VPC内)  │
+               │  ┌───┴────────────┐  │
+               │  │  AI Agent App  │  │
+               │  │  (EC2/ECS)     │  │
+               │  └────────────────┘  │
+               └──────────────────────┘
+                SG: 内部通信のみ許可
+```
+
+- awesome-fetch、AI Agent ともに **Private Subnet** に配置
+- **NAT Gateway** で outbound-only のインターネットアクセス（URL 取得用）
+- Public Subnet には NAT GW / ALB のみ。攻撃対象面が最小
+- Security Group で `awesome-fetch:8000` へのアクセスを AI Agent からのみに制限
+
+### コスト最適化構成: Public Subnet（NAT GW 省略）
+
+NAT Gateway のコスト（固定費 + データ転送費）を回避する場合、awesome-fetch を Public Subnet に配置できます。
+
+```
+               private subnet
+               ┌────────────────────┐
+               │  AI Agent App      │
+               │  (EC2/ECS)         │
+               └───┬────────────────┘
+                   │ http (VPC内)
+               public subnet
+               ┌───▼────────────────┐
+               │  awesome-fetch     │
+               │  MCP server        │
+               │───────IGW──────────│
+               └────────────────────┘
+```
+
+- AI Agent は **Private Subnet** に配置（直接のインターネットアクセスなし）
+- awesome-fetch は **Public Subnet** に配置し、IGW 経由で URL を取得
+- **Security Group で awesome-fetch の inbound を AI Agent の SG からのみに制限**すること（パブリック IP への直接アクセスを拒否）
+
+### 多層防御の効果
+
+| レイヤー | 防御 |
+|---------|------|
+| **Network** | AI Agent に直接のインターネットアクセスなし。URL フェッチは awesome-fetch 経由のみ |
+| **Application** | SSRF 保護（プライベート IP 拒否、スキーム検証、ペイロードサイズ制限） |
+| **Authentication** | JWT 短時間トークンによるテナント分離 |
+| **Data** | コンテクストウィンドウ保護（文字数制限 + 画像テキスト変換） |
+
+アプリケーション層の SSRF 保護にバイパスが発見された場合でも、ネットワーク層で AI Agent の直接インターネットアクセスを遮断しているため、エージェント起点の SSRF は成立しません。
