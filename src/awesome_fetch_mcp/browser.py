@@ -15,45 +15,61 @@ class BrowserManager:
         self._semaphore = asyncio.Semaphore(5)
         self._lock = asyncio.Lock()
 
+    async def _cleanup_locked(self):
+        """Clean up browser and playwright resources. Must be called while holding self._lock."""
+        if self._browser:
+            try:
+                await self._browser.close()
+            except Exception:
+                pass
+            self._browser = None
+        if self._playwright:
+            try:
+                await self._playwright.stop()
+            except Exception:
+                pass
+            self._playwright = None
+
     async def get_browser(self) -> Browser:
         async with self._lock:
-            if not self._browser:
-                self._playwright = await async_playwright().start()
+            if self._browser and self._browser.is_connected():
+                return self._browser
 
-                proxy_settings = None
-                if HTTP_PROXY or HTTPS_PROXY:
-                    proxy_settings = {
-                        "server": HTTPS_PROXY or HTTP_PROXY,
-                    }
-                    if NO_PROXY:
-                        proxy_settings["bypass"] = NO_PROXY
+            # Browser is None or disconnected — clean up and recreate
+            await self._cleanup_locked()
 
-                try:
-                    self._browser = await self._playwright.chromium.launch(
-                        headless=True,
-                        proxy=proxy_settings,
-                        args=[
-                            '--disable-dev-shm-usage',
-                            '--no-sandbox',
-                            '--disable-setuid-sandbox'
-                        ]
-                    )
-                except Exception as e:
-                    if "Executable doesn't exist" in str(e):
-                        raise RuntimeError(
-                            "Playwright Chromium is not installed. "
-                            "Run: playwright install chromium"
-                        ) from e
-                    raise
+            self._playwright = await async_playwright().start()
+
+            proxy_settings = None
+            if HTTP_PROXY or HTTPS_PROXY:
+                proxy_settings = {
+                    "server": HTTPS_PROXY or HTTP_PROXY,
+                }
+                if NO_PROXY:
+                    proxy_settings["bypass"] = NO_PROXY
+
+            try:
+                self._browser = await self._playwright.chromium.launch(
+                    headless=True,
+                    proxy=proxy_settings,
+                    args=[
+                        '--disable-dev-shm-usage',
+                        '--no-sandbox',
+                        '--disable-setuid-sandbox'
+                    ]
+                )
+            except Exception as e:
+                if "Executable doesn't exist" in str(e):
+                    raise RuntimeError(
+                        "Playwright Chromium is not installed. "
+                        "Run: playwright install chromium"
+                    ) from e
+                raise
             return self._browser
 
     async def close(self):
-        if self._browser:
-            await self._browser.close()
-            self._browser = None
-        if self._playwright:
-            await self._playwright.stop()
-            self._playwright = None
+        async with self._lock:
+            await self._cleanup_locked()
 
     @retry(
         stop=stop_after_attempt(3),
@@ -64,8 +80,20 @@ class BrowserManager:
     async def fetch_url(self, url: str, wait_for: int = 0, headers: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
         async with self._semaphore:
             browser = await self.get_browser()
-            context = await browser.new_context(extra_http_headers=headers)
-            page = await context.new_page()
+            context = None
+            try:
+                context = await browser.new_context(extra_http_headers=headers)
+                page = await context.new_page()
+            except PlaywrightError:
+                if context:
+                    try:
+                        await context.close()
+                    except Exception:
+                        pass
+                async with self._lock:
+                    if self._browser is browser:
+                        self._browser = None
+                raise
 
             result = {
                 "url": url,
@@ -105,7 +133,10 @@ class BrowserManager:
                 logger.error(f"Error fetching {url}: {e}")
                 result["error"] = str(e)
             finally:
-                await context.close()
+                try:
+                    await context.close()
+                except Exception:
+                    pass
 
             return result
 
